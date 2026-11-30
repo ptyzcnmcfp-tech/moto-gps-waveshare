@@ -16,6 +16,10 @@ final class SharedNavigationRuntime {
     private var tickTask: Task<Void, Never>?
     private var activeRoute: ActiveRoute?
     private var destinationPOIID: String?
+    /// Latest route the provider returned, recorded before NavCore decides
+    /// whether to adopt it, so the round display still gets the signal count
+    /// when the preview-supplied route is taken as-is.
+    private var lastAcceptedTrafficLightCount = 0
 
     /// The accepted route may change after a reroute. Offline downloads must
     /// follow this geometry instead of the original route-preview candidate.
@@ -25,7 +29,7 @@ final class SharedNavigationRuntime {
     /// snapshot-transmit time so a dropped acceptance callback can never leave
     /// the round display without this number.
     var acceptedTrafficLightCount: Int {
-        activeRoute?.plan.trafficLightCount ?? 0
+        lastAcceptedTrafficLightCount
     }
 
     private struct ActiveRoute {
@@ -86,6 +90,7 @@ final class SharedNavigationRuntime {
         networkTasks.removeAll()
         activeRoute = nil
         destinationPOIID = nil
+        lastAcceptedTrafficLightCount = 0
         publish(bridge.cancelNavigation())
     }
 
@@ -182,6 +187,7 @@ final class SharedNavigationRuntime {
                 let envelope = try await routeProvider.route(for: request)
                 guard !Task.isCancelled, envelope.requestID == request.requestID else { return }
                 guard let self else { return }
+                self.lastAcceptedTrafficLightCount = envelope.route.trafficLightCount ?? 0
                 let previousGeneration = self.bridge.snapshot.routeGeneration
                 let commands = self.bridge.acceptRoute(
                     Self.bridgeRoute(envelope.route),

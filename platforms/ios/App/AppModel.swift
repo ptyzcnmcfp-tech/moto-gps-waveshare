@@ -536,6 +536,11 @@ final class AppModel: ObservableObject {
         )
         bind(runtime)
         self.runtime = runtime
+        // The preview route is what NavCore adopts verbatim for the first
+        // request, so its signal count is known before any snapshot exists.
+        bluetooth.setRouteTrafficLightCount(
+            selectedRoutePreview.route.trafficLightCount ?? 0
+        )
         isDemoActive = false
         navigationFailure = nil
         let started = runtime.start(
