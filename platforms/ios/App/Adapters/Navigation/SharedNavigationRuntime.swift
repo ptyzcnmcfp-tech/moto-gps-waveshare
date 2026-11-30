@@ -123,8 +123,12 @@ final class SharedNavigationRuntime {
     }
 
     private func publish(_ commands: [MotoNavCoreCommand]) {
-        onSnapshot?(bridge.snapshot)
+        // Commands are applied first: the snapshot handed to the display must
+        // describe the state after them (route accepted, navigation cancelled),
+        // otherwise the phone keeps transmitting the frame from before the
+        // change and a cancelled trip stays frozen on the round screen.
         execute(commands)
+        onSnapshot?(bridge.snapshot)
     }
 
     private func execute(_ commands: [MotoNavCoreCommand]) {
