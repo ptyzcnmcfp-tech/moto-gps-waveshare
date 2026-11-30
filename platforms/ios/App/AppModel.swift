@@ -666,6 +666,9 @@ final class AppModel: ObservableObject {
                 )
             }
         }
+        runtime.onRouteAccepted = { [weak self] route in
+            self?.bluetooth.setRouteTrafficLightCount(route.trafficLightCount ?? 0)
+        }
         runtime.onFailure = { [weak self] message in
             self?.navigationFailure = message
         }

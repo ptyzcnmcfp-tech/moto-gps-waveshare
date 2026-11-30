@@ -195,6 +195,9 @@ public struct RoutePlan: Codable, Equatable, Sendable {
     public let polyline: [GCJ02Point]
     public let maneuvers: [RouteManeuver]
     public let traffic: [TrafficSegment]
+    /// Traffic lights on the accepted route, as counted by the provider.
+    /// Optional on purpose: older gateways do not send this field.
+    public let trafficLightCount: Int?
 
     public init(
         routeID: String,
@@ -205,7 +208,8 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         totalDurationS: Int,
         polyline: [GCJ02Point],
         maneuvers: [RouteManeuver],
-        traffic: [TrafficSegment]
+        traffic: [TrafficSegment],
+        trafficLightCount: Int? = nil
     ) {
         schemaVersion = 1
         self.routeID = routeID
@@ -217,6 +221,7 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         self.polyline = polyline
         self.maneuvers = maneuvers
         self.traffic = traffic
+        self.trafficLightCount = trafficLightCount
     }
 
     enum CodingKeys: String, CodingKey {
@@ -230,6 +235,7 @@ public struct RoutePlan: Codable, Equatable, Sendable {
         case polyline
         case maneuvers
         case traffic
+        case trafficLightCount = "traffic_light_count"
     }
 }
 

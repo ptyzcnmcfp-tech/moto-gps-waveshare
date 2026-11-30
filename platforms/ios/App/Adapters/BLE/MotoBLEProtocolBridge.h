@@ -31,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) uint16_t accuracyDecimeters;
 @property(nonatomic) uint16_t crossTrackDecimeters;
 @property(nonatomic) uint8_t roundaboutExit;
+@property(nonatomic) uint8_t trafficLightCount;
 @property(nonatomic, copy) NSString *roadName;
 @property(nonatomic, copy) NSString *instructionText;
 @end

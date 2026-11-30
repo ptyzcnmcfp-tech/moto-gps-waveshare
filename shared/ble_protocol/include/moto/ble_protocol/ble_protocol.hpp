@@ -403,6 +403,14 @@ struct NavigationSnapshot {
   std::uint16_t accuracy_dm = 0;
   std::uint16_t cross_track_dm = 0;
   std::uint8_t roundabout_exit = 0;
+  // Distance to the next traffic signal ahead in metres (0 = none known).
+  // Appended so an older phone build keeps decoding: the field is optional
+  // on the wire.
+  std::uint16_t signal_distance_m = 0;
+  // Traffic light count on the accepted route (0 = unknown). Optional on the
+  // wire: it trails signal_distance_m and is emitted only when non-zero, so an
+  // older phone build's payload stays byte-identical.
+  std::uint8_t traffic_light_count = 0;
   std::string road_name;
   std::string instruction;
 

@@ -6,6 +6,7 @@ import MotoNavigationCore
 @MainActor
 final class SharedNavigationRuntime {
     var onSnapshot: ((MotoNavCoreSnapshot) -> Void)?
+    var onRouteAccepted: ((RoutePlan) -> Void)?
     var onFailure: ((String) -> Void)?
 
     private let bridge = MotoNavCoreBridge()
@@ -189,6 +190,7 @@ final class SharedNavigationRuntime {
                         destination: request.destination,
                         destinationPOIID: request.destinationPOIID
                     )
+                    self.onRouteAccepted?(envelope.route)
                 }
                 self.publish(commands)
             } catch is CancellationError {

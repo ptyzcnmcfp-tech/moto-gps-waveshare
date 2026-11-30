@@ -617,6 +617,10 @@ BytesResult encode_payload(const T& value) {
     writer.u8(value.roundabout_exit);
     writer.string_u8(value.road_name);
     writer.string_u8(value.instruction);
+    writer.u16(value.signal_distance_m);
+    if (value.traffic_light_count != 0) {
+      writer.u8(value.traffic_light_count);
+    }
   } else if constexpr (std::is_same_v<T, RouteGeometry>) {
     writer.u8(static_cast<std::uint8_t>(value.coordinate_system));
     writer.u32(value.route_token);
@@ -832,6 +836,12 @@ MessageResult decode_navigation_snapshot(ByteView payload) {
     value.roundabout_exit = reader.u8();
     value.road_name = reader.string_u8(kMaxRoadNameBytes);
     value.instruction = reader.string_u8(kMaxInstructionBytes);
+    if (reader.remaining() >= 2U) {
+      value.signal_distance_m = reader.u16();
+    }
+    if (reader.ok() && reader.remaining() >= 1U) {
+      value.traffic_light_count = reader.u8();
+    }
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1578,7 +1588,8 @@ bool NavigationSnapshot::operator==(
                   route_progress_m, total_distance_m, speed_deci_kph,
                   speed_limit_kph,
                   heading_cdeg, accuracy_dm, cross_track_dm,
-                  roundabout_exit, road_name, instruction) ==
+                  roundabout_exit, signal_distance_m, traffic_light_count,
+                  road_name, instruction) ==
          std::tie(rhs.state, rhs.network, rhs.display_page, rhs.maneuver,
                   rhs.traffic, rhs.flags, rhs.route_token,
                   rhs.route_generation, rhs.maneuver_id,
@@ -1587,7 +1598,9 @@ bool NavigationSnapshot::operator==(
                   rhs.total_distance_m, rhs.speed_deci_kph,
                   rhs.speed_limit_kph,
                   rhs.heading_cdeg, rhs.accuracy_dm, rhs.cross_track_dm,
-                  rhs.roundabout_exit, rhs.road_name, rhs.instruction);
+                  rhs.roundabout_exit, rhs.signal_distance_m,
+                  rhs.traffic_light_count,
+                  rhs.road_name, rhs.instruction);
 }
 
 bool GeoPointE6::operator==(const GeoPointE6& rhs) const noexcept {

@@ -239,6 +239,7 @@ final class ESP32BLECentral: NSObject {
     private var codec: MotoBLEProtocolCodec?
     private var handshake: BLEHandshakeGate?
     private var pendingNavigationState: MotoNavCoreSnapshot?
+    private var routeTrafficLightCount: UInt8 = 0
     private var pendingMediaState: PhoneMediaState?
     private var pendingDisplaySettings: PendingDisplaySettings?
     private var pendingWeatherSnapshot: MotoBLEWeatherSnapshotInput?
@@ -325,6 +326,17 @@ final class ESP32BLECentral: NSObject {
     func sendNavigationSnapshot(_ state: MotoNavCoreSnapshot) {
         pendingNavigationState = state
         scheduleNavigationTransmit()
+    }
+
+    /// Traffic lights counted for the currently accepted route. Not part of the
+    /// navigation snapshot itself, so the next transmitted frame carries it.
+    func setRouteTrafficLightCount(_ count: Int) {
+        let clamped = UInt8(clamping: max(0, count))
+        guard clamped != routeTrafficLightCount else { return }
+        routeTrafficLightCount = clamped
+        if pendingNavigationState != nil {
+            scheduleNavigationTransmit()
+        }
     }
 
     /// Retains the newest Apple Music projection while disconnected and sends
@@ -743,6 +755,7 @@ final class ESP32BLECentral: NSObject {
         lastNavigationTransmitAtMs = 0
         lastWriteWithoutResponseAtMs = 0
         lastRouteGeometrySignature = nil
+        routeTrafficLightCount = 0
         mapSceneDelivery = BLEMapSceneDelivery()
         mapSceneFinalFrame = nil
         phoneToDeviceCharacteristic = nil
@@ -1244,6 +1257,7 @@ final class ESP32BLECentral: NSObject {
         input.roadName = state.roadName
         input.instructionText = state.instructionText
         input.trafficName = state.trafficName
+        input.trafficLightCount = routeTrafficLightCount
         return input
     }
 
