@@ -61,7 +61,18 @@ private struct OpenMeteoEnvelope: Decodable {
     }
 }
 
+/// Open-Meteo client tuned for the round display.
+///
+/// The display has one icon per hour and one icon per forecast day, so the
+/// numbers it shows must be the ones a person would use when looking out of
+/// the window:
+/// * the current icon and the first hour icon come from the same hourly
+///   bucket, so they can never disagree;
+/// * the daily icon is the dominant daytime (09:00-18:00) condition instead of
+///   Open-Meteo's "most severe code of the whole day", which otherwise paints
+///   a sunny afternoon as fog or rain because of a single dawn/night hour.
 final class OpenMeteoWeatherService: @unchecked Sendable {
+    private static let timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
     private let session: URLSession
     private let decoder = JSONDecoder()
 
@@ -112,19 +123,25 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
 
     private static func mapEnvelope(_ envelope: OpenMeteoEnvelope) throws -> WeatherForecast {
         guard let current = envelope.current,
-              let temperature = current.temperature_2m,
-              let weatherCode = current.weather_code else {
+              let temperature = current.temperature_2m else {
             throw WeatherServiceError.invalidResponse
         }
 
         let hours = mapHours(envelope.hourly)
-        let days = mapDays(envelope.daily)
+        let days = mapDays(envelope.daily, hourly: envelope.hourly)
         guard !hours.isEmpty || !days.isEmpty else { throw WeatherServiceError.invalidResponse }
+
+        // Anchor the big icon to the bucket shown in the first hour column.
+        let currentCode = currentHourCode(envelope.hourly) ?? current.weather_code ?? 0
+        // The "降雨 x%" line is a probability, not an observation; prefer the
+        // hourly probability at the current bucket for the same reason.
+        let currentProbability = currentHourProbability(envelope.hourly)
+            ?? current.precipitation_probability ?? 0
 
         return WeatherForecast(
             currentTemperature: temperature,
-            currentPrecipitationProbability: current.precipitation_probability ?? 0,
-            currentWeatherCode: weatherCode,
+            currentPrecipitationProbability: currentProbability,
+            currentWeatherCode: currentCode,
             next24Hours: Array(hours.prefix(24)),
             next7Days: days)
     }
@@ -135,7 +152,6 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
         let temperatures = hourly.temperature_2m ?? []
         let codes = hourly.weather_code ?? []
 
-        let timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let now = Date()
@@ -144,10 +160,7 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
             minute: 0,
             second: 0,
             of: now) ?? now
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "zh_CN")
-        parser.dateFormat = "yyyy-MM-dd'T'HH:mm"
-        parser.timeZone = timeZone
+        let parser = makeParser()
 
         return times.enumerated().compactMap { index, time in
             guard index < temperatures.count,
@@ -167,7 +180,10 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
         }
     }
 
-    private static func mapDays(_ daily: OpenMeteoEnvelope.Daily?) -> [WeatherDayForecast] {
+    private static func mapDays(
+        _ daily: OpenMeteoEnvelope.Daily?,
+        hourly: OpenMeteoEnvelope.Hourly?
+    ) -> [WeatherDayForecast] {
         guard let daily, let times = daily.time else { return [] }
         let highs = daily.temperature_2m_max ?? []
         let lows = daily.temperature_2m_min ?? []
@@ -176,8 +192,11 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
         return times.enumerated().compactMap { index, date in
             guard index < highs.count, let high = highs[index],
                   index < lows.count, let low = lows[index] else { return nil }
-            let probability = index < probabilities.count ? (probabilities[index] ?? 0) : 0
-            let code = index < codes.count ? (codes[index] ?? 0) : 0
+            let daytime = daytimeProfile(for: date, hourly: hourly)
+            let probability = daytime?.probability
+                ?? (index < probabilities.count ? probabilities[index] : nil) ?? 0
+            let code = daytime?.code
+                ?? (index < codes.count ? codes[index] : nil) ?? 0
             return WeatherDayForecast(
                 id: date,
                 dateString: date,
@@ -187,6 +206,107 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
                 precipitationProbability: probability,
                 weatherCode: code)
         }
+    }
+
+    /// Dominant condition and peak rain probability between 09:00 and 18:00 on
+    /// the given yyyy-MM-dd date. Returns nil when the hourly block does not
+    /// cover that date.
+    private static func daytimeProfile(
+        for date: String,
+        hourly: OpenMeteoEnvelope.Hourly?
+    ) -> (code: Int, probability: Int)? {
+        guard let hourly, let times = hourly.time else { return nil }
+        let codes = hourly.weather_code ?? []
+        let probabilities = hourly.precipitation_probability ?? []
+        var counts: [Int: Int] = [:]
+        var peakProbability = 0
+        var sawHour = false
+
+        for (index, time) in times.enumerated() where time.hasPrefix(date) {
+            guard let hour = hourOfDay(from: time), hour >= 9, hour <= 18 else { continue }
+            sawHour = true
+            if index < codes.count, let code = codes[index] {
+                counts[code, default: 0] += 1
+            }
+            if index < probabilities.count, let probability = probabilities[index] {
+                peakProbability = max(peakProbability, probability)
+            }
+        }
+        guard sawHour else { return nil }
+        guard let dominant = counts.max(by: { lhs, rhs in
+            lhs.value == rhs.value
+                ? conditionRank(lhs.key) < conditionRank(rhs.key)
+                : lhs.value < rhs.value
+        })?.key else { return nil }
+        return (dominant, peakProbability)
+    }
+
+    private static func currentHourCode(_ hourly: OpenMeteoEnvelope.Hourly?) -> Int? {
+        currentHourValue(hourly?.time, hourly?.weather_code)
+    }
+
+    private static func currentHourProbability(_ hourly: OpenMeteoEnvelope.Hourly?) -> Int? {
+        currentHourValue(hourly?.time, hourly?.precipitation_probability)
+    }
+
+    private static func currentHourValue<T>(
+        _ times: [String]?,
+        _ values: [T?]?
+    ) -> T? {
+        guard let times, let values else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let now = Date()
+        let todayKey = dayKey(from: now)
+        let hour = calendar.component(.hour, from: now)
+        if let index = times.firstIndex(where: {
+            $0.hasPrefix(todayKey) && hourOfDay(from: $0) == hour
+        }), index < values.count {
+            return values[index]
+        }
+        return nil
+    }
+
+    /// WMO codes sorted by how "notable" they are, so a tie between a clear
+    /// hour and a showery hour resolves to the showery one instead of hiding
+    /// it. Clear sky remains the winner whenever it genuinely dominates.
+    private static func conditionRank(_ code: Int) -> Int {
+        switch code {
+        case 0: return 0
+        case 1: return 1
+        case 2: return 2
+        case 45, 48: return 3
+        case 3: return 4
+        case 51, 53, 55, 56, 57: return 5
+        case 61, 63, 65, 66, 67: return 6
+        case 71, 73, 75, 77: return 7
+        case 80, 81, 82: return 8
+        case 85, 86: return 9
+        case 95, 96, 99: return 10
+        default: return 3
+        }
+    }
+
+    private static func hourOfDay(from timeString: String) -> Int? {
+        let parts = timeString.split(separator: "T")
+        guard parts.count == 2 else { return nil }
+        return Int(parts[1].prefix(2))
+    }
+
+    private static func dayKey(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.timeZone = timeZone
+        return formatter.string(from: date)
+    }
+
+    private static func makeParser() -> DateFormatter {
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        parser.timeZone = timeZone
+        return parser
     }
 
     private static func hourLabel(from timeString: String) -> String {
@@ -200,7 +320,7 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "yyyy-MM-dd"
-        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.timeZone = timeZone
         guard let date = formatter.date(from: dateString) else { return dateString }
         // The round display's two forecast rows show bare day numbers
         // ("28日", "29日") rather than month + day.

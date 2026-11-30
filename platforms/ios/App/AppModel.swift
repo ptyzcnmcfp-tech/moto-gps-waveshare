@@ -113,7 +113,9 @@ final class AppModel: ObservableObject {
         }
         searchLocation.onLocationChange = { [weak self] point in
             guard let self else { return }
-            if point != nil, self.latestWeather == nil {
+            if point != nil,
+               self.latestWeather == nil
+                   || Date().timeIntervalSince(self.lastWeatherRefreshAt) > 20 * 60 {
                 self.refreshWeather()
             }
             let query = self.destinationQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -211,17 +213,20 @@ final class AppModel: ObservableObject {
 
     private func handleDeviceConnected() {
         if let forecast = latestWeather {
-            // The BLE central also retains the newest snapshot, but sending it
-            // explicitly here covers a restored session where the cached value
-            // was produced before the GATT handshake completed.
+            // Paint the retained snapshot at once so the page is never blank
+            // while the fresh request is in flight.
             bluetooth.sendWeatherSnapshot(makeWeatherSnapshotInput(forecast))
         }
-        let now = Date()
-        if weatherRefreshTask == nil,
-           searchLocation.latestPoint != nil,
-           now.timeIntervalSince(lastWeatherRefreshAt) > 10 * 60 {
-            refreshWeather()
+        // Every connection re-anchors the four hour columns to the current
+        // hour. The cached snapshot may be up to 15 minutes old, which is
+        // enough for the trailing columns to still show the previous session's
+        // times and temperatures. Refreshing on connect removes that window
+        // entirely, and a failed request simply keeps the cached frame.
+        guard searchLocation.latestPoint != nil else {
+            searchLocation.refresh()
+            return
         }
+        refreshWeather()
     }
 
     func refreshWeather() {
