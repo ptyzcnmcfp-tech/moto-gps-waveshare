@@ -21,6 +21,13 @@ final class SharedNavigationRuntime {
     /// follow this geometry instead of the original route-preview candidate.
     var activeRoutePolyline: [GCJ02Point] { activeRoute?.plan.polyline ?? [] }
 
+    /// Traffic lights counted for the route currently under guidance. Read at
+    /// snapshot-transmit time so a dropped acceptance callback can never leave
+    /// the round display without this number.
+    var acceptedTrafficLightCount: Int {
+        activeRoute?.plan.trafficLightCount ?? 0
+    }
+
     private struct ActiveRoute {
         let plan: RoutePlan
         let origin: WGS84Point

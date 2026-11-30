@@ -652,6 +652,7 @@ final class AppModel: ObservableObject {
     private func bind(_ runtime: SharedNavigationRuntime) {
         runtime.onSnapshot = { [weak self] snapshot in
             self?.navigation = snapshot
+            self?.bluetooth.setRouteTrafficLightCount(runtime.acceptedTrafficLightCount)
             if snapshot.stateName == "navigating" || snapshot.stateName == "arrived" {
                 self?.navigationFailure = nil
             }
