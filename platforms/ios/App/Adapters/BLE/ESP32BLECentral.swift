@@ -264,6 +264,11 @@ final class ESP32BLECentral: NSObject {
     private var navigationTransmitTask: Task<Void, Never>?
     private var writePumpTask: Task<Void, Never>?
     private var lastNavigationTransmitAtMs: UInt64 = 0
+    /// Route geometry is large enough to span several frames. The phone only
+    /// re-encodes it when its signature changes, so a single lost frame used to
+    /// leave the display without any route line until the next reroute. Resend
+    /// it periodically so the display can heal on its own.
+    private var lastRouteGeometryTransmitAtMs: UInt64 = 0
     private var lastWriteWithoutResponseAtMs: UInt64 = 0
     private var lastTimeSyncAtMs: UInt64 = 0
     private var lastRouteGeometrySignature: RouteGeometrySignature?
@@ -755,6 +760,7 @@ final class ESP32BLECentral: NSObject {
         lastNavigationTransmitAtMs = 0
         lastWriteWithoutResponseAtMs = 0
         lastRouteGeometrySignature = nil
+        lastRouteGeometryTransmitAtMs = 0
         routeTrafficLightCount = 0
         mapSceneDelivery = BLEMapSceneDelivery()
         mapSceneFinalFrame = nil
@@ -913,6 +919,10 @@ final class ESP32BLECentral: NSObject {
                 geometryChanged: geometrySignature != lastRouteGeometrySignature,
                 pendingFrameCount: outboundFrames.count,
                 snapshotFrameCount: 2
+            ) || Self.routeGeometryResendDue(
+                hasGeometry: geometrySignature != nil,
+                lastSentAtMs: lastRouteGeometryTransmitAtMs,
+                nowMs: Self.monotonicMs()
             )
             let frames = try BLEOutboundBatch.encodeNavigation(
                 geometryRequired: geometryRequired,
@@ -924,6 +934,9 @@ final class ESP32BLECentral: NSObject {
                 }
             )
             let didResetQueue = try send(frames)
+            if geometryRequired {
+                lastRouteGeometryTransmitAtMs = Self.monotonicMs()
+            }
             if geometrySignature == nil || geometryRequired || !didResetQueue {
                 lastRouteGeometrySignature = geometrySignature
             } else {
@@ -1013,10 +1026,23 @@ final class ESP32BLECentral: NSObject {
         }
     }
 
+    /// Geometry is only re-encoded when its signature changes or the queue was
+    /// reset. If a single geometry frame is lost the device keeps rejecting
+    /// snapshots as "no route view", so a periodic refresh is the only cheap
+    /// way for the round display to recover without a new reroute.
+    private static func routeGeometryResendDue(
+        hasGeometry: Bool,
+        lastSentAtMs: UInt64,
+        nowMs: UInt64
+    ) -> Bool {
+        guard hasGeometry else { return false }
+        guard lastSentAtMs != 0 else { return false }
+        return nowMs &- lastSentAtMs >= 8_000
+    }
+
     private static func routeGeometrySignature(
         for state: MotoNavCoreSnapshot
-    ) -> RouteGeometrySignature? {
-        guard state.hasRouteView,
+    ) -> RouteGeometrySignature? {        guard state.hasRouteView,
               !state.routeID.isEmpty,
               !state.routeViewPoints.isEmpty
         else { return nil }
