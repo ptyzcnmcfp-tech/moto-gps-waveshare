@@ -72,6 +72,22 @@ private struct OpenMeteoEnvelope: Decodable {
 ///   Open-Meteo's "most severe code of the whole day", which otherwise paints
 ///   a sunny afternoon as fog or rain because of a single dawn/night hour.
 final class OpenMeteoWeatherService: @unchecked Sendable {
+    /// Weather requests go through the MOTO GPS gateway so they do not depend
+    /// on api.open-meteo.com being reachable from the rider's network.
+    private static var gatewayForecastURL: URL? {
+        let base = AppConfiguration.gatewayBaseURL
+        guard base.host?.isEmpty == false,
+              base.host != "example.invalid",
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else { return nil }
+        var path = components.path
+        if !path.hasSuffix("/") { path += "/" }
+        path += "v1/weather"
+        components.path = path
+        components.query = nil
+        return components.url
+    }
+
     private static let timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
     private let session: URLSession
     private let decoder = JSONDecoder()
@@ -83,10 +99,22 @@ final class OpenMeteoWeatherService: @unchecked Sendable {
     func fetchForecast(for point: WGS84Point?) async throws -> WeatherForecast {
         guard let point, point.isValid else { throw WeatherServiceError.missingLocation }
 
+        // api.open-meteo.com is frequently unreachable from mainland China
+        // networks (both cellular and home Wi-Fi), which left the round display
+        // frozen on the previous snapshot while only the clock kept ticking.
+        // The gateway proxies the same endpoint through our own domain, which
+        // is reachable there; keep the direct host only as a last resort.
         var components = URLComponents()
-        components.scheme = "https"
-        components.host = "api.open-meteo.com"
-        components.path = "/v1/forecast"
+        if let base = Self.gatewayForecastURL {
+            components.scheme = base.scheme
+            components.host = base.host
+            components.port = base.port
+            components.path = base.path
+        } else {
+            components.scheme = "https"
+            components.host = "api.open-meteo.com"
+            components.path = "/v1/forecast"
+        }
         components.queryItems = [
             URLQueryItem(name: "latitude", value: String(format: "%.7f", point.latitudeDeg)),
             URLQueryItem(name: "longitude", value: String(format: "%.7f", point.longitudeDeg)),

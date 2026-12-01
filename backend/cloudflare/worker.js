@@ -81,6 +81,38 @@ function createApp(env) {
   return { basePath, origin, maps };
 }
 
+
+// Weather is proxied through this gateway because api.open-meteo.com is not
+// reliably reachable from mainland China mobile/Wi-Fi networks; the app would
+// otherwise keep showing the previous snapshot while the clock kept ticking.
+async function handleWeather(url, request, origin) {
+  const latitude = url.searchParams.get("latitude");
+  const longitude = url.searchParams.get("longitude");
+  if (!latitude || !longitude) {
+    return jsonError("BAD_REQUEST", "latitude and longitude are required", 400, origin);
+  }
+  const upstream = new URL("https://api.open-meteo.com/v1/forecast");
+  for (const [name, value] of url.searchParams) upstream.searchParams.set(name, value);
+  const cacheKey = new Request(upstream.toString(), { method: "GET" });
+  const cache = caches.default;
+  const hit = await cache.match(cacheKey);
+  if (hit) return hit;
+  const response = await fetch(cacheKey, { headers: { Accept: "application/json" } });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return jsonError("UPSTREAM_FAILED", "weather upstream is unavailable", 502, origin);
+  }
+  const payload = await response.text();
+  const out = new Response(payload, { headers: {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "public, max-age=600",
+    "X-Content-Type-Options": "nosniff",
+    ...(origin ? { "Access-Control-Allow-Origin": origin, "Vary": "Origin" } : {}),
+  } });
+  await cache.put(cacheKey, out.clone());
+  return out;
+}
+
 function limiterFor(path, method, env) {
   if (method === "POST" && ["/v1/routes", "/v1/route-options"].includes(path)) return env.ROUTE_LIMITER;
   if (method === "GET" && path === "/v1/places") return env.PLACE_LIMITER;
@@ -99,6 +131,9 @@ export default {
           return jsonError("NOT_FOUND", "endpoint not found", 404, app.origin);
         }
         url.pathname = url.pathname.slice(app.basePath.length);
+      }
+      if (request.method === "GET" && url.pathname === "/v1/weather") {
+        return await handleWeather(url, request, app.origin);
       }
       const address = request.headers.get("CF-Connecting-IP") ?? "unknown";
       const limiter = limiterFor(url.pathname, request.method, env);
