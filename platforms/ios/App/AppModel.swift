@@ -47,6 +47,11 @@ final class AppModel: ObservableObject {
     private var weatherPlaceDistrict = ""
     private var weatherPlaceResolvedAt: Date?
     private var lastWeatherRefreshAt = Date.distantPast
+    // Last coordinate used for weather, persisted so the first connection after
+    // a cold launch can refresh immediately instead of waiting for a GPS fix.
+    private var cachedWeatherPoint: WGS84Point?
+    // True while a connection happened before any fresh fix was available.
+    private var refreshWeatherOnNextFix = false
     private var wasDeviceConnected = false
     private var arrivalStopTask: Task<Void, Never>?
     private var arrivalStopHandled = false
@@ -62,6 +67,7 @@ final class AppModel: ObservableObject {
 
     private static let recentPlacesKey = "MotoGPS.RecentPlaces.v1"
     private static let displaySettingsKey = "MotoGPS.DisplaySettings.v1"
+    private static let cachedWeatherPointKey = "MotoGPS.CachedWeatherPoint.v1"
 
     init(gatewayBaseURL: URL = AppConfiguration.gatewayBaseURL) {
         liveRouteProvider = AmapGatewayRouteProvider(baseURL: gatewayBaseURL)
@@ -69,6 +75,7 @@ final class AppModel: ObservableObject {
         mapGatewayBaseURL = gatewayBaseURL
         surroundingMap = SurroundingMapStore(baseURL: gatewayBaseURL)
         recentPlaces = Self.loadRecentPlaces()
+        cachedWeatherPoint = Self.loadCachedWeatherPoint()
         if let data = UserDefaults.standard.data(forKey: Self.displaySettingsKey),
            let decoded = try? JSONDecoder().decode(
                DisplaySettingsState.self, from: data) {
@@ -113,7 +120,16 @@ final class AppModel: ObservableObject {
         }
         searchLocation.onLocationChange = { [weak self] point in
             guard let self else { return }
-            if point != nil,
+            if let point {
+                self.cachedWeatherPoint = point
+                Self.saveCachedWeatherPoint(point)
+            }
+            // A connection that landed before the first fix retried with the
+            // cached coordinate; refresh once more now that the point is real.
+            if point != nil, self.refreshWeatherOnNextFix {
+                self.refreshWeatherOnNextFix = false
+                self.refreshWeather()
+            } else if point != nil,
                self.latestWeather == nil
                    || Date().timeIntervalSince(self.lastWeatherRefreshAt) > 20 * 60 {
                 self.refreshWeather()
@@ -218,13 +234,13 @@ final class AppModel: ObservableObject {
             bluetooth.sendWeatherSnapshot(makeWeatherSnapshotInput(forecast))
         }
         // Every connection re-anchors the four hour columns to the current
-        // hour. The cached snapshot may be up to 15 minutes old, which is
-        // enough for the trailing columns to still show the previous session's
-        // times and temperatures. Refreshing on connect removes that window
-        // entirely, and a failed request simply keeps the cached frame.
-        guard searchLocation.latestPoint != nil else {
+        // hour, refreshes the two-day block and re-sends the clock. Waiting for
+        // a GPS fix or for the 15 minute cycle leaves stale columns on screen
+        // for minutes, so refresh immediately and fall back to the persisted
+        // coordinate while a fresh fix is pending.
+        refreshWeatherOnNextFix = searchLocation.latestPoint == nil
+        if refreshWeatherOnNextFix {
             searchLocation.refresh()
-            return
         }
         refreshWeather()
     }
@@ -236,13 +252,16 @@ final class AppModel: ObservableObject {
             while !Task.isCancelled {
                 guard let self else { return }
                 do {
+                    let point = self.searchLocation.latestPoint ?? self.cachedWeatherPoint
                     let forecast = try await self.weatherService.fetchForecast(
-                        for: self.searchLocation.latestPoint)
+                        for: point)
                     guard !Task.isCancelled else { return }
                     consecutiveFailures = 0
                     self.latestWeather = forecast
                     self.lastWeatherRefreshAt = Date()
-                    await self.resolveWeatherPlace()
+                    if let point {
+                        await self.resolveWeatherPlace(for: point)
+                    }
                     guard !Task.isCancelled else { return }
                     self.bluetooth.sendWeatherSnapshot(
                         self.makeWeatherSnapshotInput(forecast))
@@ -260,8 +279,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func resolveWeatherPlace() async {
-        guard let point = searchLocation.latestPoint else { return }
+    private func resolveWeatherPlace(for point: WGS84Point) async {
         if let last = weatherPlaceResolvedAt,
            Date().timeIntervalSince(last) < 10 * 60,
            !weatherPlaceCity.isEmpty || !weatherPlaceDistrict.isEmpty {
@@ -840,6 +858,20 @@ final class AppModel: ObservableObject {
               let places = try? JSONDecoder().decode([PlaceSearchResult].self, from: data)
         else { return [] }
         return Array(deduplicated(places).prefix(8))
+    }
+
+    private static func saveCachedWeatherPoint(_ point: WGS84Point) {
+        UserDefaults.standard.set([point.latitudeDeg, point.longitudeDeg],
+                                  forKey: cachedWeatherPointKey)
+    }
+
+    private static func loadCachedWeatherPoint() -> WGS84Point? {
+        guard let values = UserDefaults.standard
+            .array(forKey: cachedWeatherPointKey) as? [Double],
+              values.count == 2
+        else { return nil }
+        let point = WGS84Point(longitudeDeg: values[1], latitudeDeg: values[0])
+        return point.isValid ? point : nil
     }
 
     private static func deduplicated(_ places: [PlaceSearchResult]) -> [PlaceSearchResult] {
