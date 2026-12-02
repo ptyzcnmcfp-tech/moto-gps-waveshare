@@ -704,6 +704,18 @@ struct ContentView: View {
                 } footer: {
                     Text("音量控制圆屏扬声器；当前固件暂存设置，提示音硬件播放仍需后续接通。")
                 }
+                Section {
+                    HStack {
+                        Label("手机 App 版本", systemImage: "number.square")
+                        Spacer()
+                        Text(AppBuildInfo.displayText)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .accessibilityIdentifier("app-version-text")
+                    }
+                } footer: {
+                    Text("侧载前核对：IPA 文件名里的版本号应与这里一致。")
+                }
             }
             .onChange(of: model.displaySettings) { _, newValue in
                 model.updateDisplaySettings(newValue)

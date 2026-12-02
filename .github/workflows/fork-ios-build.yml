@@ -34,4 +34,5 @@ jobs:
           path: |
             build/sideload/*.ipa
             build/sideload/SHA256SUMS.txt
+            build/sideload/*-release.txt
           if-no-files-found: error
