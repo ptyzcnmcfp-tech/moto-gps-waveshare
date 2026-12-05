@@ -39,6 +39,7 @@ final class AppModel: ObservableObject {
     private var liveRouteProvider: AmapGatewayRouteProvider
     private var placeProvider: AmapGatewayPlaceProvider
     private let mediaController = AppleMusicRemoteController()
+    private let incomingCalls = IncomingCallWatcher()
     private let weatherService = OpenMeteoWeatherService()
     private var weatherRefreshTask: Task<Void, Never>?
     private var latestWeather: WeatherForecast?
@@ -87,6 +88,12 @@ final class AppModel: ObservableObject {
         surroundingMap.onScene = { [weak self] scene in
             self?.bluetooth.sendMapScene(scene)
         }
+
+        incomingCalls.onCall = { [weak self] state, callID, caller in
+            self?.bluetooth.sendIncomingCall(
+                state: state, callID: callID, caller: caller)
+        }
+        incomingCalls.start()
 
         bluetooth.onSnapshotChange = { [weak self] snapshot in
             self?.device = snapshot

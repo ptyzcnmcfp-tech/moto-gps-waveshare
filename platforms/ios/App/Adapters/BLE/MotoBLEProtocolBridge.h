@@ -116,6 +116,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) uint8_t source;
 @end
 
+@interface MotoBLEIncomingCallInput : NSObject
+@property(nonatomic) uint8_t state;      // 0 ringing, 1 ended, 2 missed
+@property(nonatomic) uint8_t callID;
+@property(nonatomic, copy) NSString *callerName;
+@end
+
 @interface MotoBLEDeviceCommand : NSObject
 @property(nonatomic, readonly) uint16_t sequence;
 @property(nonatomic, readonly) BOOL ackRequested;
@@ -214,6 +220,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (nullable NSArray<NSData *> *)encodeTimeSync:(MotoBLETimeSyncInput *)timeSync
                                           error:(NSError **)error;
+
+- (nullable NSArray<NSData *> *)encodeIncomingCall:(MotoBLEIncomingCallInput *)call
+                                              error:(NSError **)error;
 
 /// Test hook for checking the shared MapScene payload without duplicating its
 /// binary layout in Swift.

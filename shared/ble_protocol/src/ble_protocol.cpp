@@ -16,6 +16,7 @@ constexpr std::size_t kMaxInstructionBytes = 95;
 constexpr std::size_t kMaxMediaSourceBytes = 31;
 constexpr std::size_t kMaxTrackTitleBytes = 63;
 constexpr std::size_t kMaxArtistNameBytes = 47;
+constexpr std::size_t kMaxCallerNameBytes = 47;
 constexpr std::int64_t kMaxMapSceneCoordinateDeltaE6 = 100'000;
 constexpr std::int8_t kWeatherMinTemperatureC = -40;
 constexpr std::int8_t kWeatherMaxTemperatureC = 60;
@@ -561,6 +562,17 @@ Error validate(const TimeSync& value) {
   return Error::None;
 }
 
+Error validate(const IncomingCall& value) {
+  if (value.state != CallState::Ringing && value.state != CallState::Ended &&
+      value.state != CallState::Missed) {
+    return Error::InvalidEnum;
+  }
+  if (value.caller_name.size() > kMaxCallerNameBytes) {
+    return Error::OutOfRange;
+  }
+  return Error::None;
+}
+
 Error validate(const DeviceCommand& value) {
   if (!valid_command_kind(value.kind) || !valid_display_page(value.page)) {
     return Error::InvalidEnum;
@@ -738,6 +750,10 @@ BytesResult encode_payload(const T& value) {
     writer.u32(value.unix_seconds);
     writer.s32(value.timezone_offset_seconds);
     writer.u8(static_cast<std::uint8_t>(value.source));
+  } else if constexpr (std::is_same_v<T, IncomingCall>) {
+    writer.u8(static_cast<std::uint8_t>(value.state));
+    writer.u8(value.call_id);
+    writer.string_u8(value.caller_name);
   } else if constexpr (std::is_same_v<T, DeviceCommand>) {
     writer.u8(static_cast<std::uint8_t>(value.kind));
     writer.u16(value.command_id);
@@ -1090,6 +1106,18 @@ MessageResult decode_time_sync(ByteView payload) {
     value.unix_seconds = reader.u32();
     value.timezone_offset_seconds = reader.s32();
     value.source = static_cast<TimeSyncSource>(reader.u8());
+    reader.require_end();
+  }
+  return decoded_result(std::move(value), reader);
+}
+
+MessageResult decode_incoming_call(ByteView payload) {
+  Reader reader(payload);
+  IncomingCall value;
+  if (begin_payload(reader)) {
+    value.state = static_cast<CallState>(reader.u8());
+    value.call_id = reader.u8();
+    value.caller_name = reader.string_u8(kMaxCallerNameBytes);
     reader.require_end();
   }
   return decoded_result(std::move(value), reader);
@@ -1689,6 +1717,11 @@ bool TimeSync::operator==(const TimeSync& rhs) const noexcept {
          source == rhs.source;
 }
 
+bool IncomingCall::operator==(const IncomingCall& rhs) const noexcept {
+  return std::tie(state, call_id, caller_name) ==
+         std::tie(rhs.state, rhs.call_id, rhs.caller_name);
+}
+
 bool DeviceCommand::operator==(const DeviceCommand& rhs) const noexcept {
   return std::tie(kind, command_id, page, x, y, event_time_ms) ==
          std::tie(rhs.kind, rhs.command_id, rhs.page, rhs.x, rhs.y,
@@ -1721,6 +1754,8 @@ MessageType message_type(const Message& message) noexcept {
           return MessageType::WeatherSnapshot;
         } else if constexpr (std::is_same_v<T, TimeSync>) {
           return MessageType::TimeSync;
+        } else if constexpr (std::is_same_v<T, IncomingCall>) {
+          return MessageType::IncomingCall;
         } else {
           return MessageType::DeviceCommand;
         }
@@ -1753,6 +1788,8 @@ MessageResult decode_message(MessageType type, ByteView payload) {
       return decode_weather_snapshot(payload);
     case MessageType::TimeSync:
       return decode_time_sync(payload);
+    case MessageType::IncomingCall:
+      return decode_incoming_call(payload);
     case MessageType::DeviceCommand:
       return decode_device_command(payload);
   }

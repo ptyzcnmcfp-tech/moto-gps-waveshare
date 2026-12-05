@@ -209,6 +209,7 @@ final class ESP32BLECentral: NSObject {
     private static let displaySettingsCapability: UInt32 = 1 << 8
     private static let weatherSnapshotCapability: UInt32 = 1 << 9
     private static let timeSyncCapability: UInt32 = 1 << 10
+    private static let incomingCallCapability: UInt32 = 1 << 11
     private static let timeSyncIntervalMs: UInt64 = 30_000
 
     private struct RouteGeometrySignature: Equatable {
@@ -243,6 +244,11 @@ final class ESP32BLECentral: NSObject {
     private var pendingMediaState: PhoneMediaState?
     private var pendingDisplaySettings: PendingDisplaySettings?
     private var pendingWeatherSnapshot: MotoBLEWeatherSnapshotInput?
+    /// A call that rang while the link was down is replayed as "missed" as
+    /// soon as the protocol is ready again.
+    private var pendingMissedCall: MotoBLEIncomingCallInput?
+    private var ringingWasSent = false
+    private var ringingCall: (id: UInt8, caller: String)?
     private var pendingMapScene: OfflineMapSceneWindow?
     private var mapSceneDelivery = BLEMapSceneDelivery()
     private var mapSceneFinalFrame: Data?
@@ -381,6 +387,47 @@ final class ESP32BLECentral: NSObject {
     func sendWeatherSnapshot(_ weather: MotoBLEWeatherSnapshotInput) {
         pendingWeatherSnapshot = weather
         flushPendingWeatherSnapshot()
+    }
+
+    /// Phone call interruption. `state` is 0 ringing, 1 ended, 2 missed.
+    /// Ringing is best effort; a call that could not be delivered while the
+    /// link was down is retained and replayed as a missed-call card.
+    func sendIncomingCall(state: UInt8, callID: UInt8, caller: String) {
+        let input = MotoBLEIncomingCallInput()
+        input.state = state
+        input.callID = callID
+        input.callerName = caller
+        switch state {
+        case 0:
+            ringingCall = (callID, caller)
+            ringingWasSent = deliverIncomingCall(input)
+        case 1:
+            if ringingWasSent {
+                _ = deliverIncomingCall(input)
+            } else if ringingCall != nil {
+                let missed = MotoBLEIncomingCallInput()
+                missed.state = 2
+                missed.callID = callID
+                missed.callerName = caller
+                if !deliverIncomingCall(missed) { pendingMissedCall = missed }
+            }
+            ringingWasSent = false
+            ringingCall = nil
+        default:
+            if !deliverIncomingCall(input) { pendingMissedCall = input }
+        }
+    }
+
+    @discardableResult
+    private func deliverIncomingCall(_ input: MotoBLEIncomingCallInput) -> Bool {
+        guard protocolReady, let codec else { return false }
+        do {
+            try send(codec.encodeIncomingCall(input))
+            return true
+        } catch {
+            recoverFromTransportError(error.localizedDescription)
+            return false
+        }
     }
 
     /// Sends the phone wall clock to the round display. The device keeps its
@@ -674,6 +721,10 @@ final class ESP32BLECentral: NSObject {
                 flushPendingDisplaySettings()
                 flushPendingWeatherSnapshot()
                 flushPendingMapScene()
+                if let missed = pendingMissedCall {
+                    pendingMissedCall = nil
+                    _ = deliverIncomingCall(missed)
+                }
             }
         } catch {
             recoverFromTransportError(error.localizedDescription)

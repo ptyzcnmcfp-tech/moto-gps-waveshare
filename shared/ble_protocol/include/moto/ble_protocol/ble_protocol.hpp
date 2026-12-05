@@ -120,6 +120,7 @@ enum class MessageType : std::uint8_t {
   DisplaySettings = 0x15,
   WeatherSnapshot = 0x16,
   TimeSync = 0x17,
+  IncomingCall = 0x18,
   DeviceCommand = 0x20,
 };
 
@@ -280,6 +281,7 @@ enum Capability : std::uint32_t {
   CapabilityDisplaySettings = 1U << 8U,
   CapabilityWeatherSnapshot = 1U << 9U,
   CapabilityTimeSync = 1U << 10U,
+  CapabilityIncomingCall = 1U << 11U,
 };
 
 struct ConnectionStatus {
@@ -495,6 +497,23 @@ struct MediaState {
   bool operator==(const MediaState& rhs) const noexcept;
 };
 
+// Phone-side call interruption. The watch only needs "someone is calling" and
+// a display name; it never answers or dials. `state` lets the phone retract
+// the card, and Missed is what gets replayed after a BLE reconnect.
+enum class CallState : std::uint8_t {
+  Ringing = 0,
+  Ended = 1,
+  Missed = 2,
+};
+
+struct IncomingCall {
+  CallState state = CallState::Ringing;
+  std::uint8_t call_id = 0;
+  std::string caller_name;
+
+  bool operator==(const IncomingCall& rhs) const noexcept;
+};
+
 // A low-frequency, atomically replaceable GTA-style local map window.  Points
 // use GCJ-02 so they align with the AMap route already rendered by the device.
 // The phone clips and simplifies its offline database before encoding this
@@ -649,6 +668,7 @@ using Message = std::variant<ConnectionStatus,
                              DisplaySettings,
                              WeatherSnapshot,
                              TimeSync,
+                             IncomingCall,
                              DeviceCommand>;
 
 using MessageResult = Result<Message>;

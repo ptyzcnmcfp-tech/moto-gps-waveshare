@@ -254,6 +254,15 @@ moto::ble::TimeSync TimeSyncFromInput(MotoBLETimeSyncInput *input) {
   return timeSync;
 }
 
+moto::ble::IncomingCall IncomingCallFromInput(MotoBLEIncomingCallInput *input) {
+  moto::ble::IncomingCall call;
+  call.state = static_cast<moto::ble::CallState>(input.state);
+  call.call_id = input.callID;
+  const char *utf8 = input.callerName.UTF8String;
+  call.caller_name = utf8 != nullptr ? utf8 : "";
+  return call;
+}
+
 moto::ble::MapScene MapSceneFromInput(MotoBLEMapSceneInput *input) {
   moto::ble::MapScene scene;
   scene.scene_revision = input.sceneRevision;
@@ -470,7 +479,18 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite) uint32_t eventTimeMs;
 @end
 
-@implementation MotoBLEDeviceCommand
+@implementation MotoBLEIncomingCallInput
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _state = 0;
+    _callerName = @"";
+  }
+  return self;
+}
+@end
+
+@interface MotoBLEDeviceCommand
 @end
 
 @interface MotoBLEConnectionStatus ()
@@ -671,6 +691,14 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
   return EncodeMessage(storage,
                        moto::ble::Message{TimeSyncFromInput(timeSync)},
                        0, error);
+}
+
+- (NSArray<NSData *> *)encodeIncomingCall:(MotoBLEIncomingCallInput *)call
+                                      error:(NSError **)error {
+  auto *storage = static_cast<CodecStorage *>(_storage);
+  return EncodeMessage(storage,
+                       moto::ble::Message{IncomingCallFromInput(call)},
+                       moto::ble::Urgent, error);
 }
 
 - (NSData *)encodeMapScenePayloadForTesting:(MotoBLEMapSceneInput *)input
