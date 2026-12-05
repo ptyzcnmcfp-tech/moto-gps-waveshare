@@ -281,6 +281,10 @@ final class ESP32BLECentral: NSObject {
     private var lastValidDeviceFrameAtMs: UInt64 = 0
     private var deviceHeartbeatTimeoutMs: UInt64 = 5_000
     private var outboundFrames: [Data] = []
+    /// Frames parked at the head of the queue that must survive an overflow
+    /// reset: an incoming call is a one-shot event and cannot be re-derived
+    /// from any later state, unlike navigation snapshots.
+    private var outboundUrgentFrames = 0
     private var writeWithResponseInFlight = false
     private var commandIDBySequence: [UInt16: UInt16] = [:]
     private var commandStatusByID: [UInt16: BLECommandDisposition] = [:]
@@ -422,7 +426,7 @@ final class ESP32BLECentral: NSObject {
     private func deliverIncomingCall(_ input: MotoBLEIncomingCallInput) -> Bool {
         guard protocolReady, let codec else { return false }
         do {
-            try send(codec.encodeIncomingCall(input))
+            try send(codec.encodeIncomingCall(input), urgent: true)
             return true
         } catch {
             recoverFromTransportError(error.localizedDescription)
@@ -824,6 +828,7 @@ final class ESP32BLECentral: NSObject {
         lastValidDeviceFrameAtMs = 0
         deviceHeartbeatTimeoutMs = 5_000
         outboundFrames.removeAll()
+        outboundUrgentFrames = 0
         writeWithResponseInFlight = false
         commandIDBySequence.removeAll()
         commandStatusByID.removeAll()
@@ -906,13 +911,19 @@ final class ESP32BLECentral: NSObject {
     }
 
     @discardableResult
-    private func send(_ frames: [Data]) throws -> Bool {
+    private func send(_ frames: [Data], urgent: Bool = false) throws -> Bool {
         guard phoneToDeviceCharacteristic != nil else { return false }
         var resetQueuedFrames = false
         if outboundFrames.count + frames.count > 128 {
             // Preserve the newest complete snapshot rather than growing without
             // bound while iOS waits for CoreBluetooth backpressure to clear.
+            // One-shot events (the incoming-call frames) are kept, otherwise a
+            // chattering navigation queue could swallow a ringing call.
+            let keep = min(outboundUrgentFrames, outboundFrames.count)
+            let kept = Array(outboundFrames.prefix(keep))
             outboundFrames.removeAll(keepingCapacity: true)
+            outboundFrames.append(contentsOf: kept)
+            outboundUrgentFrames = kept.count
             // A queued geometry frame may have been discarded. Force the next
             // coalesced navigation send to restore a complete route before we
             // resume snapshot-only updates.
@@ -921,7 +932,12 @@ final class ESP32BLECentral: NSObject {
             mapSceneFinalFrame = nil
             resetQueuedFrames = true
         }
-        outboundFrames.append(contentsOf: frames)
+        if urgent {
+            outboundFrames.insert(contentsOf: frames, at: 0)
+            outboundUrgentFrames += frames.count
+        } else {
+            outboundFrames.append(contentsOf: frames)
+        }
         flushWrites()
         return resetQueuedFrames
     }
@@ -1144,6 +1160,7 @@ final class ESP32BLECentral: NSObject {
                 // how quickly the terminal drains its application RX queue, so
                 // a while loop can still overrun it when iOS reports space.
                 let frame = outboundFrames.removeFirst()
+                if outboundUrgentFrames > 0 { outboundUrgentFrames -= 1 }
                 peripheral.writeValue(
                     frame,
                     for: characteristic,
@@ -1163,6 +1180,7 @@ final class ESP32BLECentral: NSObject {
         else { return }
         writeWithResponseInFlight = true
         let frame = outboundFrames.removeFirst()
+        if outboundUrgentFrames > 0 { outboundUrgentFrames -= 1 }
         peripheral.writeValue(
             frame,
             for: characteristic,
