@@ -490,8 +490,6 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 }
 @end
 
-@interface MotoBLEDeviceCommand
-@end
 
 @interface MotoBLEConnectionStatus ()
 @property(nonatomic, readwrite) uint8_t role;
