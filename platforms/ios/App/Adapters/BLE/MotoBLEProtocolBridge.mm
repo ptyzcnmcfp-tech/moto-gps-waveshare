@@ -479,6 +479,9 @@ moto::ble::ConnectionStatus PhoneConnectionStatus(
 @property(nonatomic, readwrite) uint32_t eventTimeMs;
 @end
 
+@implementation MotoBLEDeviceCommand
+@end
+
 @implementation MotoBLEIncomingCallInput
 - (instancetype)init {
   self = [super init];
